@@ -1,5 +1,6 @@
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use lsm_tree::{Config, LsmEngine};
@@ -59,11 +60,12 @@ fn run() -> Result<(), String> {
         .as_str();
 
     let config = Config {
-        data_dir,
+        data_dir: data_dir.clone(),
         memtable_max_bytes,
     };
 
-    let mut engine = LsmEngine::open(config).map_err(|e| format!("no se pudo abrir el motor: {e}"))?;
+    let mut engine =
+        LsmEngine::open(config).map_err(|e| format!("no se pudo abrir el motor: {e}"))?;
 
     match command {
         "put" => {
@@ -100,6 +102,15 @@ fn run() -> Result<(), String> {
                 .map_err(|e| format!("fallo en delete: {e}"))?;
             println!("DELETED");
         }
+        "flush" => {
+            if args.len() != 1 {
+                return Err("uso: flush".to_string());
+            }
+            engine
+                .flush_memtable()
+                .map_err(|e| format!("fallo en flush: {e}"))?;
+            println!("FLUSHED (SSTables actuales: {})", engine.sst_paths.len());
+        }
         "compact" => {
             if args.len() != 1 {
                 return Err("uso: compact".to_string());
@@ -109,10 +120,49 @@ fn run() -> Result<(), String> {
                 .map_err(|e| format!("fallo en compact: {e}"))?;
             println!("COMPACTED (SSTables actuales: {})", engine.sst_paths.len());
         }
+        "stats" => {
+            if args.len() != 1 {
+                return Err("uso: stats".to_string());
+            }
+            print_stats(&data_dir, memtable_max_bytes, &engine.sst_paths)
+                .map_err(|e| format!("fallo al leer estadísticas: {e}"))?;
+        }
         other => {
             print_usage();
             return Err(format!("subcomando desconocido: {other}"));
         }
+    }
+
+    Ok(())
+}
+
+fn print_stats(
+    data_dir: &Path,
+    memtable_max_bytes: usize,
+    sst_paths: &[PathBuf],
+) -> std::io::Result<()> {
+    let wal_bytes = fs::metadata(data_dir.join("current.wal"))?.len();
+
+    let mut total_sst_bytes: u64 = 0;
+    let mut sst_sizes = Vec::with_capacity(sst_paths.len());
+    for path in sst_paths {
+        let size = fs::metadata(path)?.len();
+        total_sst_bytes = total_sst_bytes.checked_add(size).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "el tamaño total de las SSTables excede el límite representable",
+            )
+        })?;
+        sst_sizes.push((path.as_path(), size));
+    }
+
+    println!("Directorio:          {}", data_dir.display());
+    println!("MemTable max bytes:  {memtable_max_bytes}");
+    println!("WAL actual (bytes):  {wal_bytes}");
+    println!("SSTables count:      {}", sst_paths.len());
+    println!("SSTables total (B):  {total_sst_bytes}");
+    for (path, size) in sst_sizes {
+        println!("  - {} ({size} bytes)", path.display());
     }
 
     Ok(())
@@ -128,7 +178,9 @@ Subcomandos:
   put <clave> <valor>   Inserta o actualiza una clave
   get <clave>           Consulta el valor de una clave
   delete <clave>        Marca una clave como eliminada (tombstone)
+  flush                 Vuelca la MemTable actual a una nueva SSTable
   compact               Fusiona SSTables y limpia tombstones
+  stats                 Muestra tamaño de WAL y SSTables en disco
   help                  Muestra esta ayuda"
     );
 }
