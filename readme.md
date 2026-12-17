@@ -1,4 +1,4 @@
-# lsm-tree
+# LSMYDB
 
 Motor de almacenamiento clave-valor embebido escrito en Rust. Implementa una
 estructura **LSM-Tree** para registrar escrituras secuencialmente y mantener
