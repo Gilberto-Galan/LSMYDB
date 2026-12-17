@@ -21,6 +21,19 @@ impl MemTable {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn iter(&self) -> std::collections::btree_map::Iter<'_, Key, Entry> {
+        self.entries.iter()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.approx_bytes = 0;
+    }
+
     pub fn insert(&mut self, key: Key, entry: Entry) {
         let entry_size = match &entry {
             Entry::Put(value) => value.len(),

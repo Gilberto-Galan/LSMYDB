@@ -81,27 +81,105 @@ impl LsmEngine {
         Ok(None)
     }
 
+    /// Devuelve los pares `(Key, Value)` vigentes en el rango semiabierto `[start, end)`.
+    /// Si `end` es `None`, recorre hasta el final del espacio de claves.
+    pub fn scan_range(&self, start: &[u8], end: Option<&[u8]>) -> io::Result<Vec<(Key, Value)>> {
+        let mut merged: BTreeMap<Key, Entry> = BTreeMap::new();
+
+        for sst_path in &self.sst_paths {
+            for (key, entry) in SsTable::read_all(sst_path)? {
+                if Self::in_range(&key, start, end) {
+                    merged.insert(key, entry);
+                }
+            }
+        }
+
+        for (key, entry) in self.memtable.iter() {
+            if Self::in_range(key, start, end) {
+                merged.insert(key.clone(), entry.clone());
+            }
+        }
+
+        Ok(merged
+            .into_iter()
+            .filter_map(|(key, entry)| match entry {
+                Entry::Put(value) => Some((key, value)),
+                Entry::Delete => None,
+            })
+            .collect())
+    }
+
+    /// Devuelve todos los pares `(Key, Value)` vigentes que empiezan con `prefix`.
+    pub fn scan_prefix(&self, prefix: &[u8]) -> io::Result<Vec<(Key, Value)>> {
+        if prefix.is_empty() {
+            return self.scan_range(&[], None);
+        }
+
+        let end = Self::next_prefix_bound(prefix);
+        self.scan_range(prefix, end.as_deref())
+    }
+
+    fn in_range(key: &[u8], start: &[u8], end: Option<&[u8]>) -> bool {
+        if key < start {
+            return false;
+        }
+        match end {
+            Some(upper) => key < upper,
+            None => true,
+        }
+    }
+
+    /// Calcula el límite superior exclusivo para un prefijo dado.
+    /// Si todos los bytes son `0xFF`, devuelve `None` (sin límite superior).
+    fn next_prefix_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+        let mut upper = prefix.to_vec();
+        for byte in upper.iter_mut().rev() {
+            if *byte < u8::MAX {
+                *byte += 1;
+                return Some(upper);
+            }
+            *byte = 0;
+        }
+        None
+    }
+
     pub fn flush_memtable(&mut self) -> io::Result<()> {
-        let sorted = self.memtable.drain_sorted();
+        if self.memtable.is_empty() {
+            return Ok(());
+        }
+
+        // Obtenemos una copia ordenada sin vaciar aún la MemTable
+        let sorted: Vec<(Key, Entry)> = self
+            .memtable
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+
         if sorted.is_empty() {
             return Ok(());
         }
 
+        let candidate_id = self.next_sst_id;
         let sst_path = self
             .config
             .data_dir
-            .join(format!("sst_{:06}.sst", self.next_sst_id));
-        self.next_sst_id += 1;
+            .join(format!("sst_{candidate_id:06}.sst"));
 
         SsTable::write_sorted(&sst_path, &sorted)?;
-        self.sst_paths.push(sst_path);
 
-        // Rotar WAL tras consolidar en SSTable
         let wal_path = self.config.data_dir.join("current.wal");
         let tmp_wal = self.config.data_dir.join("current.wal.tmp");
-        let _ = File::create(&tmp_wal)?;
+        {
+            let tmp_file = File::create(&tmp_wal)?;
+            tmp_file.sync_all()?;
+        }
         fs::rename(&tmp_wal, &wal_path)?;
         self.wal = Wal::open(&wal_path)?;
+
+        // Solo tras consolidar SSTable y rotar WAL, limpiamos MemTable y avanzamos ID
+        self.memtable.clear();
+        self.next_sst_id += 1;
+        self.sst_paths.push(sst_path);
 
         Ok(())
     }

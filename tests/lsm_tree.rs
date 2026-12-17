@@ -44,6 +44,51 @@ fn put_get_overwrite_and_missing_keys() {
 }
 
 #[test]
+fn scans_ranges_and_prefixes_with_latest_values_and_tombstones() {
+    let dir = temp_data_dir("scan");
+    let mut engine = LsmEngine::open(make_config(&dir, 1024 * 1024)).expect("open engine");
+
+    engine.put(b"a1".to_vec(), b"old".to_vec()).unwrap();
+    engine.put(b"a2".to_vec(), b"to_delete".to_vec()).unwrap();
+    engine
+        .put(b"b1".to_vec(), b"end_excluded".to_vec())
+        .unwrap();
+    engine.flush_memtable().unwrap();
+
+    engine.put(b"a1".to_vec(), b"new".to_vec()).unwrap();
+    engine.delete(b"a2".to_vec()).unwrap();
+    engine.put(b"a3".to_vec(), b"memtable".to_vec()).unwrap();
+    engine.put(vec![u8::MAX], b"ff_prefix".to_vec()).unwrap();
+    engine
+        .put(vec![u8::MAX, 1], b"ff_prefix_child".to_vec())
+        .unwrap();
+
+    assert_eq!(
+        engine.scan_range(b"a1", Some(b"b1")).unwrap(),
+        vec![
+            (b"a1".to_vec(), b"new".to_vec()),
+            (b"a3".to_vec(), b"memtable".to_vec()),
+        ]
+    );
+    assert_eq!(
+        engine.scan_prefix(b"a").unwrap(),
+        vec![
+            (b"a1".to_vec(), b"new".to_vec()),
+            (b"a3".to_vec(), b"memtable".to_vec()),
+        ]
+    );
+    assert_eq!(
+        engine.scan_prefix(&[u8::MAX]).unwrap(),
+        vec![
+            (vec![u8::MAX], b"ff_prefix".to_vec()),
+            (vec![u8::MAX, 1], b"ff_prefix_child".to_vec()),
+        ]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn automatic_flush_and_reading_across_sstables() {
     let dir = temp_data_dir("auto_flush");
     // Umbral pequeño para forzar múltiples SSTables durante la carga

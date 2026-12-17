@@ -6,11 +6,22 @@ pub mod engine;
 pub mod memtable;
 pub mod sstable;
 pub mod wal;
+pub mod catalog;
+pub mod encoding;
+pub mod vector;
+
+pub mod sql {
+    pub mod ast;
+    pub mod executor;
+    pub mod lexer;
+    pub mod parser;
+}
 
 pub use bloom::BloomFilter;
 pub use crc32::crc32;
 pub use engine::LsmEngine;
 pub use memtable::MemTable;
+pub use catalog::Catalog;
 pub use sstable::SsTable;
 pub use wal::Wal;
 
